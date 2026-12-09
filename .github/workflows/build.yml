@@ -71,8 +71,11 @@ jobs:
       - name: Restore
         run: dotnet restore --graph --artifacts-path artifacts
 
+      - name: Build
+        run: dotnet build --graph --artifacts-path artifacts --configuration Release --no-restore
+
       - name: Pack
-        run: dotnet pack --graph --artifacts-path artifacts --configuration Release --no-restore
+        run: dotnet pack --graph --artifacts-path artifacts --configuration Release --no-restore --no-build
 
       - name: Add package checksums to summary
         run: |

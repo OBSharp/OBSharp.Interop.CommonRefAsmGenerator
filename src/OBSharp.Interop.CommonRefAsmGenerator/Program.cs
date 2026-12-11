@@ -24,13 +24,20 @@ Option<string?> assemblyNameOption = new("--assembly-name")
     DefaultValueFactory = _ => null
 };
 
+Option<string> tfmOption = new("--tfm")
+{
+    Description = "用于解析输入程序集和生成 Reference Assembly 的目标框架。",
+    DefaultValueFactory = _ => "net11.0"
+};
+
 RootCommand root = new("从多个 RID 程序集中提取公共 API 并生成 Reference Assembly。")
 {
     Options =
     {
         inputOption,
         outputOption,
-        assemblyNameOption
+        assemblyNameOption,
+        tfmOption
     }
 };
 
@@ -75,41 +82,59 @@ root.SetAction(parseResult =>
             .Select(input => Path.GetFullPath(input.FullName))
             .Distinct(StringComparer.OrdinalIgnoreCase)];
 
+        string targetFramework = parseResult.GetValue(tfmOption) ?? throw new InvalidOperationException("未指定目标框架。");
+        var referencePackAssemblies = ReferencePackResolver.Resolve(targetFramework);
+
         var assemblies = inputPaths
             .ToDictionary(
                 path => path,
-                ApiCollector.Collect,
+                path => ApiCollector.Collect(path, assemblyName, referencePackAssemblies),
                 StringComparer.OrdinalIgnoreCase);
-        var commonIds = assemblies
-            .Values
-            .Select(assembly => assembly
-                .Symbols
-                .Select(DocumentationCommentId.CreateDeclarationId)
-                .Where(id => id is not null)
-                .ToHashSet(StringComparer.Ordinal))
+        var symbolMaps = assemblies.ToDictionary(
+            pair => pair.Key,
+            pair => pair.Value.Symbols
+                .Select(symbol => (Symbol: symbol, Id: DocumentationCommentId.CreateDeclarationId(symbol)))
+                .Where(item => item.Id is not null)
+                .ToDictionary(item => item.Id!, item => item.Symbol, StringComparer.Ordinal),
+            StringComparer.OrdinalIgnoreCase);
+
+        var commonIds = symbolMaps.Values.Select(map => map.Keys.ToHashSet(StringComparer.Ordinal))
             .Aggregate((left, right) =>
             {
                 left.IntersectWith(right);
                 return left;
             });
 
-        var (symbols, references) = assemblies.Values.First();
-        var commonApis = symbols
-            .Where(symbol =>
-                DocumentationCommentId.CreateDeclarationId(symbol) is { } id
-                && commonIds.Contains(id))
+        List<string> signatureConflicts = [];
+        HashSet<string> conflictingIds = [with(StringComparer.Ordinal)];
+        foreach (string id in commonIds)
+        {
+            var signatures = symbolMaps.Select(pair => (Path: pair.Key, Signature: ApiSignature.Create(pair.Value[id])))
+                .ToArray();
+            if (signatures.Select(item => item.Signature).Distinct(StringComparer.Ordinal).Skip(1).Any())
+            {
+                conflictingIds.Add(id);
+                var groups = signatures.GroupBy(item => item.Signature, StringComparer.Ordinal);
+                signatureConflicts.Add($"API 签名冲突，已从输出中排除：{id}" + Environment.NewLine +
+                    string.Join(Environment.NewLine, groups.Select(group =>
+                        $"  {string.Join(", ", group.Select(item => GetInputLabel(item.Path)))}: {ShortSignature(group.Key)}")));
+            }
+        }
+
+        foreach (string conflict in signatureConflicts)
+            Console.Error.WriteLine(conflict);
+
+        var firstSymbols = assemblies.Values.First().Symbols;
+        var commonApis = firstSymbols
+            .Where(symbol => DocumentationCommentId.CreateDeclarationId(symbol) is { } id
+                && commonIds.Contains(id)
+                && !conflictingIds.Contains(id))
             .ToArray();
 
         var compilation = CSharpDeclarationWriter.CreateCompilation(
             assemblyName,
             commonApis,
-            references
-                .Where(reference =>
-                    reference is not PortableExecutableReference portableReference
-                    || portableReference.FilePath is null
-                    || !inputPaths.Contains(
-                        Path.GetFullPath(portableReference.FilePath),
-                        StringComparer.OrdinalIgnoreCase)));
+            ReferenceResolver.CreateOutputReferences(inputPaths, referencePackAssemblies));
 
         output.Directory?.Create();
         using var stream = output.Create();
@@ -132,3 +157,15 @@ root.SetAction(parseResult =>
 return root
     .Parse(args)
     .Invoke();
+
+static string ShortSignature(string signature) => signature.Length <= 240
+    ? signature
+    : signature[..237] + "...";
+
+static string GetInputLabel(string inputPath)
+{
+    DirectoryInfo? directory = new(Path.GetDirectoryName(inputPath)!);
+    for (int i = 0; i < 3 && directory?.Parent is not null; i++)
+        directory = directory.Parent;
+    return directory?.Name ?? Path.GetFileName(inputPath);
+}

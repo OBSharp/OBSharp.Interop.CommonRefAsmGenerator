@@ -15,6 +15,16 @@ OBSharp.Interop.CommonRefAsmGenerator `
   --output ./ref/MyLibrary.dll
 ```
 
+默认使用 `net11.0` Reference Pack；可以通过 `--tfm` 指定其他已安装的目标框架：
+
+```powershell
+OBSharp.Interop.CommonRefAsmGenerator `
+  --tfm net11.0 `
+  --input ./artifacts/linux-x64/MyLibrary.dll `
+  --input ./artifacts/win-x64/MyLibrary.dll `
+  --output ./ref/MyLibrary.dll
+```
+
 也可以在一个 `--input` 后提供多个路径：
 
 ```powershell
@@ -42,6 +52,7 @@ OBSharp.Interop.CommonRefAsmGenerator `
 | `--input <path>...` | 输入程序集。至少提供一个；可以重复指定，也可以在一个选项后列出多个路径。 |
 | `--output <path>` | 必填。Reference Assembly 的输出路径。 |
 | `--assembly-name <name>` | 可选。输出程序集名称，默认取输出文件名（不含扩展名）。 |
+| `--tfm <tfm>` | 可选。使用对应 .NET Reference Pack 的目标框架，默认 `net11.0`。 |
 | `--help` | 显示命令帮助。 |
 
 工具仅保留每个输入程序集都提供的 API。请确保输入文件属于同一程序集，并对应要比较的不同 RID 构建。

@@ -3,97 +3,115 @@ using Microsoft.CodeAnalysis.CSharp;
 
 namespace OBSharp.Interop.CommonRefAsmGenerator;
 
+public sealed record CollectedAssembly(
+    IReadOnlyList<ISymbol> Symbols,
+    IReadOnlyList<MetadataReference> InputReferences);
+
 public static class ApiCollector
 {
-    public static (IReadOnlyList<ISymbol> Symbols, IEnumerable<MetadataReference> References) Collect(string input)
+    public static CollectedAssembly Collect(string input, string friendAssemblyName, IReadOnlyList<string> referencePackAssemblies)
     {
+        string fullInputPath = Path.GetFullPath(input);
         Dictionary<string, MetadataReference> references = [with(StringComparer.OrdinalIgnoreCase)];
+        foreach (string path in referencePackAssemblies)
+            AddReference(path, references);
 
-        if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string tpa)
-        {
-            foreach (string path in tpa.Split(Path.PathSeparator))
-                AddReference(path, references);
-        }
+        // RID-local dependencies are needed to resolve the input symbols only. They are
+        // deliberately kept out of the output compilation.
+        string inputDirectory = Path.GetDirectoryName(fullInputPath)!;
+        foreach (string dependency in Directory.EnumerateFiles(inputDirectory, "*.dll"))
+            AddReference(dependency, references);
 
-        var targetReference = AddReference(Path.GetFullPath(input), references);
-
+        var targetReference = AddReference(fullInputPath, references);
         var compilation = CSharpCompilation.Create(
             nameof(ApiCollector),
             references: references.Values,
             options: new(OutputKind.DynamicallyLinkedLibrary));
 
         if (compilation.GetAssemblyOrModuleSymbol(targetReference) is not IAssemblySymbol assembly)
-            throw new InvalidOperationException("Unable to read assembly metadata.");
+            throw new InvalidOperationException($"Unable to read assembly metadata from '{fullInputPath}'.");
+
+        bool friendAssembly = assembly.GetAttributes()
+            .Where(attribute => attribute.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InternalsVisibleToAttribute")
+            .Select(attribute => attribute.ConstructorArguments.FirstOrDefault().Value as string)
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Any(value => IsFriendAssembly(value!, friendAssemblyName));
 
         List<ISymbol> result = [];
+        VisitNamespace(assembly.GlobalNamespace, result, friendAssembly);
+        return new(result, [.. references.Values]);
+    }
 
-        VisitNamespace(assembly.GlobalNamespace, result);
-
-        return (result, compilation.References);
+    private static bool IsFriendAssembly(string identity, string friendAssemblyName)
+    {
+        try
+        {
+            var friend = new System.Reflection.AssemblyName(identity);
+            // The generated reference assembly is unsigned. A strong-name IVT entry
+            // therefore cannot grant this output assembly access to internals.
+            return friend.GetPublicKey() is null or { Length: 0 }
+                && StringComparer.OrdinalIgnoreCase.Equals(friend.Name, friendAssemblyName);
+        }
+        catch (Exception exception) when (exception is ArgumentException or System.IO.FileLoadException)
+        {
+            return false;
+        }
     }
 
     private static MetadataReference AddReference(string path, Dictionary<string, MetadataReference> references)
     {
         path = Path.GetFullPath(path);
-
         if (!references.TryGetValue(path, out var reference))
         {
             reference = MetadataReference.CreateFromFile(path);
             references.Add(path, reference);
         }
-
         return reference;
     }
 
-    private static void VisitNamespace(INamespaceSymbol ns, List<ISymbol> result)
+    private static void VisitNamespace(INamespaceSymbol ns, List<ISymbol> result, bool friendAssembly)
     {
         foreach (var member in ns.GetMembers())
         {
             switch (member)
             {
                 case INamespaceSymbol child:
-                    VisitNamespace(child, result);
+                    VisitNamespace(child, result, friendAssembly);
                     break;
-
-                case INamedTypeSymbol type when IsApi(type):
-                    VisitType(type, result);
+                case INamedTypeSymbol type when IsApi(type, friendAssembly):
+                    VisitType(type, result, friendAssembly);
                     break;
             }
         }
     }
 
-    private static void VisitType(INamedTypeSymbol type, List<ISymbol> result)
+    private static void VisitType(INamedTypeSymbol type, List<ISymbol> result, bool friendAssembly)
     {
         if (type.IsImplicitlyDeclared)
             return;
 
         result.Add(type);
-
         foreach (var nested in type.GetTypeMembers())
         {
-            if (IsApi(nested))
-                VisitType(nested, result);
+            if (IsApi(nested, friendAssembly))
+                VisitType(nested, result, friendAssembly);
         }
 
         foreach (var member in type.GetMembers())
         {
-            if (member.IsImplicitlyDeclared || !IsApi(member))
+            if (member.IsImplicitlyDeclared || !IsApi(member, friendAssembly))
                 continue;
-
             switch (member)
             {
                 case IMethodSymbol method:
                     result.Add(method);
                     break;
-
                 case IPropertySymbol property:
                     result.Add(property);
                     break;
-
                 case IFieldSymbol field:
                     result.Add(field);
                     break;
-
                 case IEventSymbol @event:
                     result.Add(@event);
                     break;
@@ -101,24 +119,20 @@ public static class ApiCollector
         }
     }
 
-    private static bool IsApi(ISymbol symbol)
+    private static bool IsApi(ISymbol symbol, bool friendAssembly)
     {
         for (var type = symbol.ContainingType; type is not null; type = type.ContainingType)
         {
-            if (!IsAccessible(type.DeclaredAccessibility))
+            if (!IsAccessible(type.DeclaredAccessibility, friendAssembly))
                 return false;
         }
-
-        return IsAccessible(symbol.DeclaredAccessibility);
+        return IsAccessible(symbol.DeclaredAccessibility, friendAssembly);
     }
 
-    private static bool IsAccessible(Accessibility accessibility) => accessibility switch
+    private static bool IsAccessible(Accessibility accessibility, bool friendAssembly) => accessibility switch
     {
-        Accessibility.Public => true,
-        Accessibility.Protected => true,
-        Accessibility.ProtectedOrInternal => true,
-        Accessibility.Internal => true,
-        Accessibility.ProtectedAndInternal => true,
+        Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal => true,
+        Accessibility.Internal or Accessibility.ProtectedAndInternal => friendAssembly,
         _ => false
     };
 }

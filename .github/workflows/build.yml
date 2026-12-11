@@ -101,59 +101,6 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  comment:
-    needs: build
-    name: Comment on pull request
-    if: github.event_name == 'pull_request'
-    permissions:
-      pull-requests: write
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: nuget-packages
-          path: artifacts
-
-      - name: Calculate checksums
-        run: |
-          $Algorithm = 'SHA256'
-          $Files = Get-ChildItem artifacts -File |
-            Where-Object { $_.Extension -in '.nupkg', '.snupkg' } |
-            Sort-Object Name
-
-          $Rows = @(
-            '| File name | SHA256 |'
-            '| :- | :-: |'
-          )
-
-          foreach ($File in $Files) {
-            $Hash = (Get-FileHash $File.FullName -Algorithm $Algorithm).Hash
-            $Rows += "| $($File.Name) | $Hash |"
-          }
-
-          $Rows -join "`n" | Set-Content checksum.md -Encoding utf8
-
-      - name: Comment build artifacts on pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          $Checksum = Get-Content checksum.md -Raw
-          $Body = @"
-          ## :rocket: Build artifacts are available
-
-          [Download NuGet packages](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
-
-          $Checksum
-          "@
-
-          gh pr comment $env:PR_NUMBER `
-            --body $Body `
-            --create-if-none `
-            --edit-last
-
   release:
     needs: build
     name: Publish release

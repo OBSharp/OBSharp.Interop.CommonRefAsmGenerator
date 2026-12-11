@@ -30,11 +30,10 @@ OBSharp.Interop.CommonRefAsmGenerator `
 ```powershell
 OBSharp.Interop.CommonRefAsmGenerator `
   --input ./artifacts/linux-x64/MyLibrary.dll ./artifacts/win-x64/MyLibrary.dll `
-  --output ./ref/MyLibrary.dll `
-  --assembly-name MyLibrary
+  --output ./ref/MyLibrary.dll
 ```
 
-`--assembly-name` 是可选的；省略时，工具使用输出文件名（不含扩展名）作为程序集名称。输出目录不存在时会自动创建。
+工具会读取输入程序集的名称，并要求所有 `--input` 的程序集名称相同。生成的 Reference Assembly 会复用这个名称。输出目录不存在时会自动创建。
 
 在 Windows PowerShell 中，命令可以写成：
 
@@ -51,11 +50,10 @@ OBSharp.Interop.CommonRefAsmGenerator `
 | --- | --- |
 | `--input <path>...` | 输入程序集。至少提供一个；可以重复指定，也可以在一个选项后列出多个路径。 |
 | `--output <path>` | 必填。Reference Assembly 的输出路径。 |
-| `--assembly-name <name>` | 可选。输出程序集名称，默认取输出文件名（不含扩展名）。 |
 | `--tfm <tfm>` | 可选。使用对应 .NET Reference Pack 的目标框架，默认 `net11.0`。 |
 | `--help` | 显示命令帮助。 |
 
-工具仅保留每个输入程序集都提供的 API。请确保输入文件属于同一程序集，并对应要比较的不同 RID 构建。
+工具仅保留每个输入程序集都提供的 API。所有输入程序集名称必须相同，并且应对应要比较的不同 RID 构建。
 
 ## 从源码运行
 

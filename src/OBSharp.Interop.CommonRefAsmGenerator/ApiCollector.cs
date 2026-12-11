@@ -4,12 +4,13 @@ using Microsoft.CodeAnalysis.CSharp;
 namespace OBSharp.Interop.CommonRefAsmGenerator;
 
 public sealed record CollectedAssembly(
+    string AssemblyName,
     IReadOnlyList<ISymbol> Symbols,
     IReadOnlyList<MetadataReference> InputReferences);
 
 public static class ApiCollector
 {
-    public static CollectedAssembly Collect(string input, string friendAssemblyName, IReadOnlyList<string> referencePackAssemblies)
+    public static CollectedAssembly Collect(string input, IReadOnlyList<string> referencePackAssemblies)
     {
         string fullInputPath = Path.GetFullPath(input);
         Dictionary<string, MetadataReference> references = [with(StringComparer.OrdinalIgnoreCase)];
@@ -35,11 +36,11 @@ public static class ApiCollector
             .Where(attribute => attribute.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InternalsVisibleToAttribute")
             .Select(attribute => attribute.ConstructorArguments.FirstOrDefault().Value as string)
             .Where(value => !string.IsNullOrWhiteSpace(value))
-            .Any(value => IsFriendAssembly(value!, friendAssemblyName));
+            .Any(value => IsFriendAssembly(value!, assembly.Name));
 
         List<ISymbol> result = [];
         VisitNamespace(assembly.GlobalNamespace, result, friendAssembly);
-        return new(result, [.. references.Values]);
+        return new(assembly.Name, result, [.. references.Values]);
     }
 
     private static bool IsFriendAssembly(string identity, string friendAssemblyName)

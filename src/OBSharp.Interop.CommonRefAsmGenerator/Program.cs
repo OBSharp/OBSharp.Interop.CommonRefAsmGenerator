@@ -18,12 +18,6 @@ Option<FileInfo?> outputOption = new("--output")
     Required = true
 };
 
-Option<string?> assemblyNameOption = new("--assembly-name")
-{
-    Description = "输出程序集名称；默认使用输出文件名（不含扩展名）。",
-    DefaultValueFactory = _ => null
-};
-
 Option<string> tfmOption = new("--tfm")
 {
     Description = "用于解析输入程序集和生成 Reference Assembly 的目标框架。",
@@ -36,7 +30,6 @@ RootCommand root = new("从多个 RID 程序集中提取公共 API 并生成 Ref
     {
         inputOption,
         outputOption,
-        assemblyNameOption,
         tfmOption
     }
 };
@@ -67,15 +60,6 @@ root.SetAction(parseResult =>
         return 1;
     }
 
-    string? assemblyName = parseResult.GetValue(assemblyNameOption);
-    if (string.IsNullOrWhiteSpace(assemblyName))
-        assemblyName = Path.GetFileNameWithoutExtension(output.Name);
-    if (string.IsNullOrWhiteSpace(assemblyName))
-    {
-        Console.Error.WriteLine("无法从输出路径确定程序集名称，请通过 --assembly-name 指定。");
-        return 1;
-    }
-
     try
     {
         string[] inputPaths = [.. inputs
@@ -88,8 +72,21 @@ root.SetAction(parseResult =>
         var assemblies = inputPaths
             .ToDictionary(
                 path => path,
-                path => ApiCollector.Collect(path, assemblyName, referencePackAssemblies),
+                path => ApiCollector.Collect(path, referencePackAssemblies),
                 StringComparer.OrdinalIgnoreCase);
+
+        var assemblyNameGroups = assemblies
+            .GroupBy(pair => pair.Value.AssemblyName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (assemblyNameGroups.Length != 1)
+        {
+            throw new InvalidOperationException(
+                "--input 指定的程序集名称必须相同：" + Environment.NewLine +
+                string.Join(Environment.NewLine, assemblyNameGroups.Select(group =>
+                    $"  {group.Key}: {string.Join(", ", group.Select(item => GetInputLabel(item.Key)))}")));
+        }
+
+        string assemblyName = assemblyNameGroups[0].Key;
         var symbolMaps = assemblies.ToDictionary(
             pair => pair.Key,
             pair => pair.Value.Symbols
